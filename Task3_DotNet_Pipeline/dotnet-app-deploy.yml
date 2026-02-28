@@ -1,0 +1,78 @@
+﻿trigger:
+  - main
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  DOTNET_VERSION: '8.x'
+  BUILD_CONFIG: 'Release'
+  AZURE_SERVICE_CONNECTION: 'AzureServiceConnection'
+  APP_SERVICE_NAME: 'delphi-prod-appservice'
+
+stages:
+
+# -------------------------------------------------------
+# Stage 1 – Build
+# -------------------------------------------------------
+- stage: Build
+  displayName: Build Application
+  jobs:
+    - job: BuildJob
+      displayName: Restore, Build & Publish
+      steps:
+
+        - task: UseDotNet@2
+          displayName: Install .NET SDK
+          inputs:
+            version: $(DOTNET_VERSION)
+
+        - script: dotnet restore
+          displayName: Restore packages
+
+        - script: dotnet build --configuration $(BUILD_CONFIG) --no-restore
+          displayName: Build application
+
+        - script: dotnet test --configuration $(BUILD_CONFIG) --no-build
+          displayName: Run tests
+
+        - task: DotNetCoreCLI@2
+          displayName: Publish application
+          inputs:
+            command: publish
+            publishWebProjects: true
+            arguments: --configuration $(BUILD_CONFIG) --output $(Build.ArtifactStagingDirectory)
+            zipAfterPublish: true
+
+        - task: PublishBuildArtifacts@1
+          displayName: Publish build artifact
+          inputs:
+            PathtoPublish: $(Build.ArtifactStagingDirectory)
+            ArtifactName: drop
+
+
+# -------------------------------------------------------
+# Stage 2 – Deploy
+# -------------------------------------------------------
+- stage: Deploy
+  displayName: Deploy to Azure App Service
+  dependsOn: Build
+  condition: succeeded()
+  jobs:
+    - deployment: DeployWebApp
+      displayName: Deploy Application
+      environment: production
+      strategy:
+        runOnce:
+          deploy:
+            steps:
+
+              - download: current
+                artifact: drop
+
+              - task: AzureWebApp@1
+                displayName: Deploy to Azure Web App
+                inputs:
+                  azureSubscription: $(AZURE_SERVICE_CONNECTION)
+                  appName: $(APP_SERVICE_NAME)
+                  package: $(Pipeline.Workspace)/drop/**/*.zip

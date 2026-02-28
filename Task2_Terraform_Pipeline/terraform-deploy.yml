@@ -1,0 +1,162 @@
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - terraform/**
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - terraform/**
+
+variables:
+  - group: azure-credentials        
+  - name: TF_VERSION
+    value: "1.7.5"
+  - name: WORKING_DIR
+    value: "terraform/environments/prod"
+  - name: STATE_RG
+    value: "Delphi-UAE"
+  - name: STATE_SA
+    value: "Delphistrg0123"
+  - name: STATE_CONTAINER
+    value: "tfcont"
+  - name: STATE_KEY
+    value: "prod/infrastructure.tfstate"
+
+stages:
+
+  # ------------------------------------------------------------------
+  # Stage 1 — Validate
+  # Runs on every push and PR. No Azure changes.
+  # ------------------------------------------------------------------
+  - stage: Validate
+    displayName: Validate
+    jobs:
+      - job: validate
+        displayName: Lint and validate
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - template: templates/tf-install.yml
+            parameters:
+              tfVersion: $(TF_VERSION)
+
+          - template: templates/tf-init.yml
+            parameters:
+              workingDir: $(WORKING_DIR)
+              stateRg: $(STATE_RG)
+              stateSa: $(STATE_SA)
+              stateContainer: $(STATE_CONTAINER)
+              stateKey: $(STATE_KEY)
+              serviceConnection: AzureServiceConnection
+
+          - task: TerraformTaskV4@4
+            displayName: terraform validate
+            inputs:
+              provider: azurerm
+              command: validate
+              workingDirectory: $(WORKING_DIR)
+
+          - script: |
+              cd $(WORKING_DIR)
+              terraform fmt -check -recursive -diff
+            displayName: Check formatting
+
+  # ------------------------------------------------------------------
+  # Stage 2 — Plan
+  # Runs after validate. Saves plan file as artifact for review.
+  # ------------------------------------------------------------------
+  - stage: Plan
+    displayName: Plan
+    dependsOn: Validate
+    condition: succeeded()
+    jobs:
+      - job: plan
+        displayName: Generate plan
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - template: templates/tf-install.yml
+            parameters:
+              tfVersion: $(TF_VERSION)
+
+          - template: templates/tf-init.yml
+            parameters:
+              workingDir: $(WORKING_DIR)
+              stateRg: $(STATE_RG)
+              stateSa: $(STATE_SA)
+              stateContainer: $(STATE_CONTAINER)
+              stateKey: $(STATE_KEY)
+              serviceConnection: AzureServiceConnection
+
+          - task: TerraformTaskV4@4
+            displayName: terraform plan
+            inputs:
+              provider: azurerm
+              command: plan
+              workingDirectory: $(WORKING_DIR)
+              environmentServiceNameAzureRM: AzureServiceConnection
+              commandOptions: >-
+                -out=$(Build.ArtifactStagingDirectory)/tfplan
+                -var-file=terraform.tfvars
+
+          - publish: $(Build.ArtifactStagingDirectory)/tfplan
+            artifact: tfplan
+            displayName: Publish plan artifact
+
+  # ------------------------------------------------------------------
+  # Stage 3 — Apply
+  # Only runs on main. Requires manual approval in 'production' env.
+  # Uses the saved plan — not a fresh one.
+  # ------------------------------------------------------------------
+  - stage: Apply
+    displayName: Apply
+    dependsOn: Plan
+    condition: |
+      and(
+        succeeded(),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        ne(variables['Build.Reason'], 'PullRequest')
+      )
+    jobs:
+      - deployment: apply
+        displayName: Apply to production
+        environment: production
+        pool:
+          vmImage: ubuntu-latest
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - template: templates/tf-install.yml
+                  parameters:
+                    tfVersion: $(TF_VERSION)
+
+                - template: templates/tf-init.yml
+                  parameters:
+                    workingDir: $(WORKING_DIR)
+                    stateRg: $(STATE_RG)
+                    stateSa: $(STATE_SA)
+                    stateContainer: $(STATE_CONTAINER)
+                    stateKey: $(STATE_KEY)
+                    serviceConnection: AzureServiceConnection
+
+                - download: current
+                  artifact: tfplan
+
+                - task: TerraformTaskV4@4
+                  displayName: terraform apply
+                  inputs:
+                    provider: azurerm
+                    command: apply
+                    workingDirectory: $(WORKING_DIR)
+                    environmentServiceNameAzureRM: AzureServiceConnection
+                    commandOptions: -auto-approve $(Pipeline.Workspace)/tfplan/tfplan

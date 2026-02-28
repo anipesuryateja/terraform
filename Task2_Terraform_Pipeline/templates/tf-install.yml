@@ -1,0 +1,10 @@
+parameters:
+  - name: tfVersion
+    type: string
+    default: "1.7.5"
+
+steps:
+  - task: TerraformInstaller@1
+    displayName: Install Terraform ${{ parameters.tfVersion }}
+    inputs:
+      terraformVersion: ${{ parameters.tfVersion }}

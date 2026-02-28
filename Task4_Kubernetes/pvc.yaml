@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: delphi-api-pvc
+  namespace: production
+  labels:
+    app: delphi-api
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: azure-premium-disk
+  resources:
+    requests:
+      storage: 50Gi

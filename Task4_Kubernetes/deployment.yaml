@@ -1,0 +1,116 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: delphi-api
+  namespace: production
+  labels:
+    app: delphi-api
+    version: v1
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: delphi-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0   # never drop below replica count during a rollout
+  template:
+    metadata:
+      labels:
+        app: delphi-api
+        version: v1
+    spec:
+      # Spread pods across nodes so one node failure doesn't take out the service
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: delphi-api
+
+      containers:
+        - name: delphi-api
+          image: acrdelphiprod001.azurecr.io/delphi-api:latest
+          imagePullPolicy: Always
+
+          ports:
+            - containerPort: 8080
+              protocol: TCP
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: "Production"
+            - name: ASPNETCORE_URLS
+              value: "http://+:8080"
+            # Secret synced from Azure Key Vault via SecretProviderClass (secretproviderclass.yaml)
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: delphi-api-secrets    # Created by SecretProviderClass
+                  key: db-password
+
+          # Give .NET time to initialise before liveness kicks in
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            failureThreshold: 30
+            periodSeconds: 10
+
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 3
+
+          # Allow in-flight requests to drain before the pod is removed
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
+
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: secrets-store               # Required to trigger SecretProviderClass sync
+              mountPath: /mnt/secrets
+              readOnly: true
+
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: delphi-api-pvc
+        - name: secrets-store                   # CSI driver volume for Key Vault secret sync
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: delphi-api-keyvault
+
+      terminationGracePeriodSeconds: 60
+
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 2000
